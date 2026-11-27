@@ -2546,7 +2546,7 @@ body{background:#030609 var(--rh-wood) center/650px repeat!important;color:#f2ef
   });
   const db = sb;
 
-  const SESSION_BACKUP_KEY = "cabinet-saint-denis-session-v1";
+  const SESSION_BACKUP_KEY = "cabinet-saint-denis-session-v1:" + SUPABASE_URL;
 
   function rememberSession(session){
     try{
@@ -5788,11 +5788,26 @@ $('navigationSave').addEventListener('click',async()=>{
     return payload;
   }
 
+  function authErrorMessage(error){
+    switch(error.code){
+      case "invalid_credentials":
+        return "Adresse e-mail ou mot de passe incorrect. Si tu as déjà un compte, utilise l’adresse avec laquelle tu l’as créé.";
+      case "email_not_confirmed":
+        return "Cette adresse e-mail est en attente de confirmation.";
+      case "over_email_send_rate_limit":
+        return "Le service d’envoi des e-mails est temporairement limité. Réessaie plus tard.";
+      case "email_address_invalid":
+        return "Cette adresse e-mail est refusée. Vérifie sa saisie.";
+      default:
+        return error.message;
+    }
+  }
+
   async function signIn(){
     const email=$("authEmail").value.trim(),password=$("authPassword").value;if(!email||!password){$("authMessage").textContent="Entre ton e-mail et ton mot de passe.";return;}
     $("authMessage").textContent="Connexion…";
     const {data,error}=await sb.auth.signInWithPassword({email,password});
-    if(error)$("authMessage").textContent=error.message;
+    if(error)$("authMessage").textContent=authErrorMessage(error);
     else{
       rememberSession(data?.session);
       $("authMessage").textContent="";
@@ -5804,7 +5819,7 @@ $('navigationSave').addEventListener('click',async()=>{
     if(!email||password.length<6){$("authMessage").textContent="Entre un e-mail et un mot de passe d'au moins 6 caractères.";return;}
     $("authMessage").textContent="Création du compte…";
     const {data,error}=await sb.auth.signUp({email,password,options:{data:{display_name:displayName}}});
-    if(error)$("authMessage").textContent=error.message;
+    if(error)$("authMessage").textContent=authErrorMessage(error);
     else if(!data.session)$("authMessage").textContent="Compte créé sous le nom « "+displayName+" ». Vérifie l'e-mail de confirmation, puis reconnecte-toi. Ton accès devra ensuite être autorisé par l’administrateur.";
     else $("authMessage").textContent="Compte créé sous le nom « "+displayName+" ». Ton accès est maintenant en attente d’autorisation.";
   }
