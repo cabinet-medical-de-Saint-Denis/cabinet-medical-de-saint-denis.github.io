@@ -2516,14 +2516,24 @@ body{background:#030609 var(--rh-wood) center/650px repeat!important;color:#f2ef
 (async function(){
   const SUPABASE_URL = "https://fhyaikylibxxiibdtrcs.supabase.co";
   const SUPABASE_KEY = "sb_publishable_HhTRbAQHqSMYMKUSvRWaHQ_4YzHP04B";
+  let dataSessionRejected=false;
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    global:{
+      async fetch(input,options){
+        const response=await window.fetch(input,options);
+        if(response.status===401 && new URL(response.url || String(input),SUPABASE_URL).pathname.startsWith("/rest/v1/")){
+          dataSessionRejected=true;
+        }
+        return response;
+      }
+    },
     auth:{
       persistSession:true,
       autoRefreshToken:true,
       detectSessionInUrl:true
     }
   });
-  let db = sb;
+  const db = sb;
 
   const SESSION_BACKUP_KEY = "cabinet-saint-denis-session-v1";
 
@@ -2551,22 +2561,6 @@ body{background:#030609 var(--rh-wood) center/650px repeat!important;color:#f2ef
     }catch(e){
       try{localStorage.removeItem(SESSION_BACKUP_KEY);}catch(_){}
       return null;
-    }
-  }
-
-  function setDataClient(session){
-    if(session?.access_token){
-      db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
-        global:{headers:{Authorization:"Bearer "+session.access_token}},
-        auth:{
-          persistSession:false,
-          autoRefreshToken:false,
-          detectSessionInUrl:false,
-          storageKey:"cabinet-saint-denis-data-client"
-        }
-      });
-    }else{
-      db = sb;
     }
   }
 
@@ -2718,8 +2712,14 @@ body{background:#030609 var(--rh-wood) center/650px repeat!important;color:#f2ef
     contexts.forEach((ctx,key)=>setScopeLockVisual(ctx,activeEditLocks.get(key)||null));
   }
 
+  function canPollCabinet(){
+    return !document.hidden && !dataSessionRejected && !!currentUser && currentProfile?.access_status==="approved";
+  }
+
   async function refreshEditLocks(){
-    if(!currentUser || currentProfile?.access_status!=="approved")return;
+    if(!canPollCabinet())return;
+    const fields=document.querySelectorAll(".view.active input,.view.active select,.view.active textarea");
+    if(!Array.from(fields).some(editableLockContext))return;
     try{
       const {data,error}=await db.rpc("list_active_edit_locks");
       if(error)throw error;
@@ -2795,7 +2795,7 @@ body{background:#030609 var(--rh-wood) center/650px repeat!important;color:#f2ef
   function startEditLockSystem(){
     if(lockPollTimer)return;
     refreshEditLocks();
-    lockPollTimer=setInterval(refreshEditLocks,3000);
+    lockPollTimer=setInterval(refreshEditLocks,15000);
     lockExpiryTimer=setInterval(()=>{
       const now=Date.now();
       for(const [key,info] of [...myEditLocks.entries()]){
@@ -3443,6 +3443,7 @@ $('navigationSave').addEventListener('click',async()=>{
     if(id==="bureau"){
       openBureauConversation();
     }
+    refreshEditLocks();
     window.scrollTo({top:0,behavior:"smooth"});
   }
   document.querySelectorAll("#nav button,#privateNav button").forEach(b=>b.addEventListener("click",()=>setView(b.dataset.view)));
@@ -4499,6 +4500,7 @@ $('navigationSave').addEventListener('click',async()=>{
     bureauChannel=sb
       .channel("bureau-messages-live")
       .on("postgres_changes",{event:"*",schema:"public",table:"bureau_messages"},async payload=>{
+        if(!canPollCabinet())return;
         const bureauOpen=!!document.querySelector("#bureau.view.active");
         if(bureauOpen){
           await loadBureauMessages(false);
@@ -4509,7 +4511,7 @@ $('navigationSave').addEventListener('click',async()=>{
         await refreshBureauUnread();
       })
       .on("postgres_changes",{event:"*",schema:"public",table:"bureau_typing"},()=>{
-        if(document.querySelector("#bureau.view.active"))refreshBureauTyping();
+        if(canPollCabinet() && document.querySelector("#bureau.view.active"))refreshBureauTyping();
       })
       .subscribe();
 
@@ -4517,13 +4519,13 @@ $('navigationSave').addEventListener('click',async()=>{
 
     clearInterval(bureauUnreadRefreshTimer);
     bureauUnreadRefreshTimer=setInterval(()=>{
-      if(!document.querySelector("#bureau.view.active"))refreshBureauUnread();
-    },4000);
+      if(canPollCabinet() && !document.querySelector("#bureau.view.active"))refreshBureauUnread();
+    },60000);
 
     clearInterval(bureauTypingRefreshTimer);
     bureauTypingRefreshTimer=setInterval(()=>{
-      if(document.querySelector("#bureau.view.active"))refreshBureauTyping();
-    },1800);
+      if(canPollCabinet() && document.querySelector("#bureau.view.active"))refreshBureauTyping();
+    },15000);
   }
 
   function stopBureauRealtime(){
@@ -5708,7 +5710,13 @@ $('navigationSave').addEventListener('click',async()=>{
     try{const {error}=await db.rpc("reset_cabinet");if(error)throw error;await loadRemoteState();toast("Registre partagé remis à zéro.");}catch(err){dbError(err);}
   });
 
-  async function ensureFreshSession(forceRefresh=false){
+  let sessionRefreshPromise=null;
+  function ensureFreshSession(forceRefresh=false){
+    if(sessionRefreshPromise)return sessionRefreshPromise;
+    sessionRefreshPromise=renewSession(forceRefresh).finally(()=>{sessionRefreshPromise=null;});
+    return sessionRefreshPromise;
+  }
+  async function renewSession(forceRefresh){
     let session=null;
     try{
       const {data,error}=await sb.auth.getSession();
@@ -5739,13 +5747,11 @@ $('navigationSave').addEventListener('click',async()=>{
 
       if(session){
         rememberSession(session);
-        setDataClient(session);
-        currentUser=session.user||currentUser;
-      }
+          }
       return session;
     }catch(error){
       console.warn("Rafraîchissement de session impossible :",error);
-      return session;
+      return null;
     }
   }
 
@@ -5799,7 +5805,7 @@ $('navigationSave').addEventListener('click',async()=>{
   }
   $("logoutBtn").addEventListener("click",logout);
   $("accessLogoutBtn").addEventListener("click",logout);
-  $("refreshBtn").addEventListener("click",async()=>{await checkAccess(true);if(currentProfile?.access_status==="approved")await loadRemoteState();});
+  $("refreshBtn").addEventListener("click",async()=>{if(await checkAccess(true))await loadRemoteState();});
   $("checkAccessBtn").addEventListener("click",()=>checkAccess(false));
 
   function showAccessGate(profile){
@@ -5836,32 +5842,47 @@ $('navigationSave').addEventListener('click',async()=>{
     startBureauRealtime();
   }
 
-  async function checkAccess(silent=false){
+  let accessCheck=null;
+  function checkAccess(silent=false){
+    if(accessCheck)return accessCheck;
+    accessCheck=verifyAccess(silent).finally(()=>{accessCheck=null;});
+    return accessCheck;
+  }
+
+  function sessionDenied(error){
+    return /^(401|PGRST301|PGRST303)$/.test(String(error?.code||error?.status||""))
+      || /jwt|unauthori[sz]ed/i.test(error?.message||"");
+  }
+
+  async function verifyAccess(silent){
     if(!currentUser)return false;
     if(!silent)$("accessMessage").textContent="Vérification…";
 
-    await ensureFreshSession(false);
-    let result=await db.rpc("get_my_profile");
-
-    if(result.error && /jwt.*expired|expired.*jwt/i.test(result.error.message||"")){
-      const refreshed=await ensureFreshSession(true);
-      if(refreshed)result=await db.rpc("get_my_profile");
+    const userId=currentUser.id;
+    let session=await ensureFreshSession(false);
+    if(currentUser?.id!==userId)return false;
+    let result=session ? await db.rpc("get_my_profile") : {error:{message:"Session indisponible."}};
+    if(session && (dataSessionRejected || sessionDenied(result.error)) && result.error){
+      session=await ensureFreshSession(true);
+      if(currentUser?.id!==userId)return false;
+      if(session)result=await db.rpc("get_my_profile");
     }
-
+    if(currentUser?.id!==userId)return false;
     const {data,error}=result;
     if(error){
       console.error(error);
-      if(/jwt.*expired|expired.*jwt/i.test(error.message||"")){
-        // Une expiration de jeton ne doit jamais faire croire que le compte
-        // est en attente d'autorisation. On garde l'application ouverte et
-        // on retentera automatiquement au prochain passage.
-        setSync("Reconnexion automatique…","busy");
-        return currentProfile?.access_status==="approved";
+      if(!session || dataSessionRejected || sessionDenied(error)){
+        dataSessionRejected=true;
+        rememberSession(null);
+        applySession(null);
+        $("authMessage").textContent="Session interrompue. Reconnecte-toi pour continuer.";
+        return false;
       }
       showAccessGate({access_status:"pending"});
       $("accessMessage").textContent="Erreur de vérification : "+(error.message||"inconnue");
       return false;
     }
+    dataSessionRejected=false;
     currentProfile=Array.isArray(data)?(data[0]||null):(data||null);
     if(syncMovementTypes())fillMovementResources();
     isAdmin=currentProfile?.role==="admin" && currentProfile?.access_status==="approved";
@@ -5895,7 +5916,6 @@ $('navigationSave').addEventListener('click',async()=>{
       currentProfile?.access_status==="approved"
     );
 
-    setDataClient(session);
 
     // Un simple renouvellement du jeton ne doit jamais reconstruire l'interface :
     // sinon le menu administrateur disparaît/réapparaît et toute la colonne de gauche saute.
@@ -5905,6 +5925,7 @@ $('navigationSave').addEventListener('click',async()=>{
       return;
     }
 
+    dataSessionRejected=false;
     currentUser=nextUser;
     currentProfile=null;isAdmin=false;isAdjoint=false;
     $("authGate").classList.toggle("hidden",!!currentUser);
@@ -5914,16 +5935,7 @@ $('navigationSave').addEventListener('click',async()=>{
       document.body.classList.add("locked");
       checkAccess(false);
       clearInterval(refreshTimer);
-      refreshTimer=setInterval(async()=>{
-        if(!currentUser)return;
-        await ensureFreshSession(false);
-        const a=document.activeElement;
-        const editing=a&&["INPUT","SELECT","TEXTAREA"].includes(a.tagName);
-        const activeView=document.querySelector(".view.active")?.id||"";
-        const safeAutoRefresh=["dashboard","inventory","movements","history"].includes(activeView);
-        const ok=await checkAccess(true);
-        if(ok && !editing && safeAutoRefresh)loadRemoteState(true);
-      },20000);
+      refreshTimer=setInterval(refreshVisibleCabinet,60000);
     }else{
       clearInterval(refreshTimer);refreshTimer=null;
       stopBureauRealtime();
@@ -5938,22 +5950,33 @@ $('navigationSave').addEventListener('click',async()=>{
       setSync("Hors ligne","bad");
     }
   }
-  async function wakeSession(){
-    if(!currentUser)return;
-    const session=await ensureFreshSession(true);
-    if(session){
+  let visibleRefresh=null;
+  function refreshVisibleCabinet(){
+    if(document.hidden || !currentUser)return;
+    if(visibleRefresh)return visibleRefresh;
+    visibleRefresh=(async()=>{
       const ok=await checkAccess(true);
-      if(ok){
-        $("accessGate").classList.add("hidden");
-        document.body.classList.remove("locked");
-        setSync("En ligne · synchronisé","ok");
+      if(!ok || !canPollCabinet())return;
+      const activeView=document.querySelector(".view.active")?.id;
+      const editing=document.activeElement?.matches("input,select,textarea");
+      if(!editing && ["dashboard","inventory","movements","history"].includes(activeView)){
+        await loadRemoteState(true);
       }
-    }
+    })().finally(()=>{visibleRefresh=null;});
+    return visibleRefresh;
   }
 
-  window.addEventListener("focus",wakeSession);
-  document.addEventListener("visibilitychange",()=>{
-    if(document.visibilityState==="visible")wakeSession();
+  document.addEventListener("visibilitychange",async()=>{
+    if(document.hidden || !currentUser)return;
+    await refreshVisibleCabinet();
+    if(!canPollCabinet())return;
+    refreshEditLocks();
+    if(document.querySelector("#bureau.view.active")){
+      await loadBureauMessages(false);
+      await markBureauRead();
+    }else{
+      refreshBureauUnread();
+    }
   });
 
   let authBootDone=false;
@@ -5994,7 +6017,6 @@ $('navigationSave').addEventListener('click',async()=>{
     if(event==="TOKEN_REFRESHED"){
       if(nextSession){
         rememberSession(nextSession);
-        setDataClient(nextSession);
         currentUser=nextSession.user||currentUser;
       }
       return;
