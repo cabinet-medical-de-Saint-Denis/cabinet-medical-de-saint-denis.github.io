@@ -3838,16 +3838,16 @@ $('navigationSave').addEventListener('click',async()=>{
     return name==="KIT DE SOIN" || name==="SERINGUE VIVIFIANTE";
   }
   const movementTypeOptions=[...$("mvType").options].map(option=>({value:option.value,label:option.textContent}));
-  function canUseTradeOperations(){
+  function canUseManagementOperations(){
     return currentProfile?.access_status==="approved"
       && ["chef_de_cabinet","medecin_adjoint"].includes(currentProfile?.medical_grade);
   }
   function syncMovementTypes(){
     const select=$("mvType"),current=select.value;
-    const options=movementTypeOptions.filter(option=>canUseTradeOperations()||!["ACHAT","VENTE"].includes(option.value));
+    const options=movementTypeOptions.filter(option=>canUseManagementOperations()||!["ACHAT","VENTE","RETRAIT_STOCK"].includes(option.value));
     if([...select.options].map(option=>option.value).join("|")===options.map(option=>option.value).join("|"))return false;
     select.replaceChildren(...options.map(option=>new Option(option.label,option.value)));
-    select.value=options.some(option=>option.value===current)?current:"RETRAIT_STOCK";
+    select.value=options.some(option=>option.value===current)?current:"FRAIS_MEDICAUX";
     return true;
   }
   function fillMovementResources(){
@@ -5067,9 +5067,9 @@ $('navigationSave').addEventListener('click',async()=>{
   $("mvResource").addEventListener("change",syncMovementPrice);$("mvQty").addEventListener("input",calcMovementTotal);$("mvPrice").addEventListener("input",calcMovementTotal);
   $("movementForm").addEventListener("submit",async e=>{
     e.preventDefault();
-    if(["ACHAT","VENTE"].includes($("mvType").value)&&!canUseTradeOperations()){
+    if(["ACHAT","VENTE","RETRAIT_STOCK"].includes($("mvType").value)&&!canUseManagementOperations()){
       fillMovementResources();
-      toast("Les achats et ventes sont réservés au chef de cabinet et au médecin adjoint.");
+      toast("Les achats, ventes et retraits du stock sont réservés au chef de cabinet et au médecin adjoint.");
       return;
     }
     const isOther=$("mvResource").value==="__OTHER__";
@@ -5102,7 +5102,7 @@ $('navigationSave').addEventListener('click',async()=>{
         toast("Frais médicaux ajoutés au tableau du docteur.");
         return;
       }
-      const {error}=await db.rpc("apply_movement",{p_resource_id:resource?.id||null,p_quantity_delta:qDelta,p_unit_price:["ACHAT","VENTE"].includes(type)?price:null,p_cash_delta:cashDelta,p_movement_type:type,p_note:note||null,p_effective_date:$("mvDate").value||todayISO()});
+      const {error}=await db.rpc("apply_movement",{p_resource_id:resource?.id||null,p_quantity_delta:qDelta,p_unit_price:["ACHAT","VENTE","RETRAIT_STOCK"].includes(type)?price:null,p_cash_delta:cashDelta,p_movement_type:type,p_note:note||null,p_effective_date:$("mvDate").value||todayISO()});
       if(error)throw error;
       $("movementForm").reset();$("mvDate").value=todayISO();fillMovementResources();await loadRemoteState();toast("Opération enregistrée en ligne.");
     }catch(err){dbError(err);}
